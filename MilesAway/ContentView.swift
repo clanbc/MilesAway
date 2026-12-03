@@ -218,9 +218,17 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16))
 
             if let last = trip.orderedCheckIns.last {
-                Text("Last check-in: \(last.timestamp.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Last check-in: \(last.timestamp.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    if let placeName = last.placeName {
+                        Text(placeName)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                    }
+                }
             } else {
                 Text("No locations recorded yet. Your first check-in will appear here.")
                     .font(.caption)
@@ -286,11 +294,39 @@ struct ContentView: View {
     }
 
     private var privacyNote: some View {
-        Label("Your trips and check-ins are stored on this iPhone. No account or cloud upload.", systemImage: "lock.fill")
+        Label("Trip data is stored on this iPhone. Place-name lookup uses Apple's geocoding service.", systemImage: "lock.fill")
             .font(.caption)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 4)
+    }
+
+    private static func fullPlaceName(from placemark: CLPlacemark) -> String? {
+        let possibleParts = [
+            placemark.subLocality,
+            placemark.locality,
+            placemark.subAdministrativeArea,
+            placemark.administrativeArea,
+            placemark.country
+        ]
+
+        var parts: [String] = []
+
+        for part in possibleParts {
+            guard let part else { continue }
+            let cleanedPart = part.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            guard !cleanedPart.isEmpty else { continue }
+            let isDuplicate = parts.contains {
+                $0.caseInsensitiveCompare(cleanedPart) == .orderedSame
+            }
+
+            if !isDuplicate {
+                parts.append(cleanedPart)
+            }
+        }
+
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     private func startTrip() {
@@ -315,9 +351,25 @@ struct ContentView: View {
         locationTracker.requestOneTimeLocation { result in
             switch result {
             case .success(let location):
-                trips.addCheckIn(TripCheckIn(location: location))
-                if trips.errorMessage == nil {
-                    noticeMessage = "Location saved for today."
+                let geocoder = CLGeocoder()
+                geocoder.reverseGeocodeLocation(location) { placemarks, error in
+                    let placeName = placemarks?.first.flatMap {
+                        Self.fullPlaceName(from: $0)
+                    }
+
+                    DispatchQueue.main.async {
+                        trips.addCheckIn(
+                            TripCheckIn(location: location, placeName: placeName)
+                        )
+
+                        if trips.errorMessage == nil {
+                            if let placeName {
+                                noticeMessage = "Location saved: \(placeName)"
+                            } else {
+                                noticeMessage = "Location saved. A place name couldn't be found."
+                            }
+                        }
+                    }
                 }
             case .failure(let error):
                 noticeMessage = error.localizedDescription
@@ -356,9 +408,15 @@ private struct TripDetailView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(checkIn.timestamp.formatted(date: .complete, time: .shortened))
                                 .font(.subheadline.weight(.semibold))
-                            Text(String(format: "%.5f, %.5f", checkIn.latitude, checkIn.longitude))
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
+                            if let placeName = checkIn.placeName {
+                                Text(placeName)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text(String(format: "%.5f, %.5f", checkIn.latitude, checkIn.longitude))
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         .padding(.vertical, 5)
                     }
