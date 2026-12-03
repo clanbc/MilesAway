@@ -34,6 +34,15 @@ final class TripStore: ObservableObject {
         trips[index].endDate = Date()
         save()
     }
+    
+    func deleteTrip(id: UUID) {
+        guard let index = trips.firstIndex(where: {
+            $0.id == id && !$0.isActive
+        }) else { return }
+
+        trips.remove(at: index)
+        save()
+    }
 
     func addCheckIn(_ checkIn: TripCheckIn) {
         guard let index = trips.firstIndex(where: \.isActive) else {
