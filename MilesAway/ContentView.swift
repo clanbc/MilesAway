@@ -1,12 +1,16 @@
 import SwiftUI
 import MapKit
+import CoreLocation
 
 struct ContentView: View {
-    @StateObject private var tracker = LocationTracker()
+    @StateObject private var trips = TripStore()
+    @StateObject private var locationTracker = LocationTracker()
 
-    private var routeCoordinates: [CLLocationCoordinate2D] {
-        tracker.points.map(\.coordinate)
-    }
+    @State private var tripName = ""
+    @State private var showingStartTrip = false
+    @State private var showingFinishConfirmation = false
+    @State private var selectedTrip: Trip?
+    @State private var noticeMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -14,30 +18,20 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     header
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("TOTAL DISTANCE")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(tracker.totalDistanceKm.formatted(.number.precision(.fractionLength(1))))
-                                .font(.system(size: 48, weight: .bold, design: .rounded))
-                                .contentTransition(.numericText())
-                            Text("km").font(.title2).foregroundStyle(.secondary)
-                        }
-                        Text("\(tracker.points.count.formatted()) GPS points recorded")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                    if let activeTrip = trips.activeTrip {
+                        activeTripCard(activeTrip)
+                    } else {
+                        startTripCard
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(18)
-                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
 
-                    mapCard
-                    trackingCard
+                    if !trips.completedTrips.isEmpty {
+                        historySection
+                    }
+
                     privacyNote
 
-                    if let error = tracker.errorMessage {
-                        Text(error)
+                    if let message = noticeMessage ?? trips.errorMessage ?? locationTracker.errorMessage {
+                        Text(message)
                             .font(.footnote)
                             .foregroundStyle(.orange)
                             .padding(12)
@@ -49,8 +43,41 @@ struct ContentView: View {
             }
             .background(Color(red: 0.055, green: 0.075, blue: 0.10))
             .toolbar(.hidden, for: .navigationBar)
+            .sheet(item: $selectedTrip) { trip in
+                TripDetailView(trip: trip)
+                    .preferredColorScheme(.dark)
+            }
+            .alert("Start a new trip", isPresented: $showingStartTrip) {
+                TextField("Trip name", text: $tripName)
+                Button("Cancel", role: .cancel) { }
+                Button("Start trip") { startTrip() }
+            } message: {
+                Text("You'll receive a daily reminder at 17:00 local time.")
+            }
+            .confirmationDialog("Finish this trip?", isPresented: $showingFinishConfirmation) {
+                Button("Finish trip", role: .destructive) {
+                    trips.finishActiveTrip()
+                    NotificationManager.cancelDailyReminder()
+                    noticeMessage = "Trip finished. Your summary is saved in Trip History."
+                }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("This saves the trip and stops its daily reminder.")
+            }
         }
         .preferredColorScheme(.dark)
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("milesAwayCheckInRequested"))) { _ in
+            UserDefaults.standard.set(false, forKey: "milesAwayPendingCheckIn")
+            recordCheckIn()
+        }
+        .onAppear {
+            if UserDefaults.standard.bool(forKey: "milesAwayPendingCheckIn") {
+                UserDefaults.standard.set(false, forKey: "milesAwayPendingCheckIn")
+                DispatchQueue.main.async {
+                    recordCheckIn()
+                }
+            }
+        }
     }
 
     private var header: some View {
@@ -59,120 +86,274 @@ struct ContentView: View {
                 Label("MILES AWAY", systemImage: "location.north.circle.fill")
                     .font(.headline.weight(.bold))
                     .tracking(1.2)
-                Text("YOUR SIX-MONTH JOURNEY")
+                Text("YOUR TRAVEL JOURNAL")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                     .tracking(1)
             }
             Spacer()
-            Circle()
-                .fill(tracker.isTracking ? .green : .gray)
-                .frame(width: 9, height: 9)
-            Text(tracker.isTracking ? "TRACKING" : "STOPPED")
-                .font(.caption2.weight(.bold))
+            Image(systemName: "lock.fill")
                 .foregroundStyle(.secondary)
         }
         .padding(.top, 8)
     }
 
-    private var mapCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func activeTripCard(_ trip: Trip) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("YOUR ROUTE").font(.caption.weight(.semibold))
+                Text("CURRENT TRIP").font(.caption.weight(.semibold))
                 Spacer()
-                Text("PRIVATE MAP").font(.caption2).foregroundStyle(.secondary)
+                Label("ACTIVE", systemImage: "circle.fill")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.green)
             }
-            if routeCoordinates.isEmpty {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16).fill(.white.opacity(0.04))
-                    VStack(spacing: 8) {
-                        Image(systemName: "map").font(.largeTitle).foregroundStyle(.secondary)
-                        Text("Your journey map will appear here")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(height: 210)
-            } else {
-                Map {
-                    if routeCoordinates.count > 1 {
-                        MapPolyline(coordinates: routeCoordinates)
-                            .stroke(.cyan, lineWidth: 4)
-                    }
-                    if let first = routeCoordinates.first {
-                        Marker("Start", coordinate: first).tint(.green)
-                    }
-                    if let last = routeCoordinates.last {
-                        Marker("Latest", coordinate: last).tint(.cyan)
-                    }
-                }
-                .mapStyle(.standard(elevation: .flat))
+
+            Text(trip.name)
+                .font(.title2.weight(.bold))
+
+            HStack(spacing: 18) {
+                metric(value: "\(trip.dayCount)", label: "DAYS")
+                metric(value: "\(trip.checkIns.count)", label: "CHECK-INS")
+                metric(value: String(format: "%.0f km", trip.distanceKilometres), label: "DISTANCE")
+            }
+
+            TripMapView(checkIns: trip.orderedCheckIns)
                 .frame(height: 230)
                 .clipShape(RoundedRectangle(cornerRadius: 16))
-            }
-        }
-    }
 
-    private var trackingCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("TRACKING CONTROL").font(.caption.weight(.semibold))
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(tracker.isTracking ? "Location recording is on" : "Ready when you are")
-                        .font(.subheadline.weight(.semibold))
-                    Text(tracker.permissionDescription)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: tracker.isTracking ? "location.fill" : "location")
-                    .font(.title2)
-                    .foregroundStyle(tracker.isTracking ? .green : .secondary)
+            if let last = trip.orderedCheckIns.last {
+                Text("Last check-in: \(last.timestamp.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("No locations recorded yet. Your first check-in will appear here.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Button {
-                if tracker.isTracking {
-                    tracker.stopTracking()
-                } else {
-                    tracker.startTracking()
-                }
+                recordCheckIn()
             } label: {
-                Label(
-                    tracker.isTracking ? "Stop tracking" : "Start tracking",
-                    systemImage: tracker.isTracking ? "stop.fill" : "record.circle"
-                )
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
+                Label(locationTracker.isRequestingLocation ? "Getting location…" : "Check in now",
+                      systemImage: "location.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
             }
             .buttonStyle(.borderedProminent)
-            .tint(tracker.isTracking ? .red : .blue)
+            .disabled(locationTracker.isRequestingLocation)
 
-            Button("Enable / review location permission") {
-                tracker.requestLocationPermission()
+            Button {
+                showingFinishConfirmation = true
+            } label: {
+                Label("Finish trip", systemImage: "flag.checkered")
+                    .frame(maxWidth: .infinity)
             }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-
-            if let last = tracker.lastRecordedAt {
-                Text("Last GPS point: \(last.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("No GPS points recorded yet")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
+            .buttonStyle(.bordered)
+            .tint(.red)
         }
         .padding(18)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
     }
 
+    private var startTripCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Image(systemName: "map")
+                .font(.largeTitle)
+                .foregroundStyle(.cyan)
+            Text("Ready for your next journey?")
+                .font(.title2.weight(.bold))
+            Text("Start a trip to begin collecting one location check-in each day. Miles Away will remind you at 17:00 local time.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button {
+                tripName = ""
+                showingStartTrip = true
+            } label: {
+                Label("Start a trip", systemImage: "plus")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private var historySection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("TRIP HISTORY")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            ForEach(trips.completedTrips) { trip in
+                Button {
+                    selectedTrip = trip
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "map.fill")
+                            .font(.title2)
+                            .foregroundStyle(.cyan)
+                            .frame(width: 42, height: 42)
+                            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(trip.name)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            Text("\(trip.dayCount) days • \(trip.checkIns.count) check-ins")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(String(format: "%.0f km", trip.distanceKilometres))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(12)
+                    .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func metric(value: String, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(value).font(.title3.weight(.bold)).contentTransition(.numericText())
+            Text(label).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+        }
+    }
+
     private var privacyNote: some View {
-        Label("Stored on this iPhone. No account, sharing or cloud upload in this starter.", systemImage: "lock.fill")
+        Label("Your trips and check-ins are stored on this iPhone. No account or cloud upload.", systemImage: "lock.fill")
             .font(.caption)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 4)
+    }
+
+    private func startTrip() {
+        trips.startTrip(named: tripName)
+        noticeMessage = nil
+        Task {
+            do {
+                try await NotificationManager.scheduleDailyReminder()
+                noticeMessage = "Your daily 17:00 reminder is set."
+            } catch {
+                noticeMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func recordCheckIn() {
+        guard trips.activeTrip != nil else {
+            noticeMessage = "Start a trip before recording a location."
+            return
+        }
+        noticeMessage = nil
+        locationTracker.requestOneTimeLocation { result in
+            switch result {
+            case .success(let location):
+                trips.addCheckIn(TripCheckIn(location: location))
+                if trips.errorMessage == nil {
+                    noticeMessage = "Location saved for today."
+                }
+            case .failure(let error):
+                noticeMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct TripDetailView: View {
+    let trip: Trip
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    TripMapView(checkIns: trip.orderedCheckIns)
+                        .frame(height: 340)
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+
+                    HStack {
+                        detailMetric("\(trip.dayCount)", "DAYS")
+                        Spacer()
+                        detailMetric("\(trip.checkIns.count)", "LOCATIONS")
+                        Spacer()
+                        detailMetric(String(format: "%.1f km", trip.distanceKilometres), "DISTANCE")
+                    }
+                    .padding(16)
+                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+
+                    Text("LOCATIONS")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    ForEach(trip.orderedCheckIns) { checkIn in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(checkIn.timestamp.formatted(date: .complete, time: .shortened))
+                                .font(.subheadline.weight(.semibold))
+                            Text(String(format: "%.5f, %.5f", checkIn.latitude, checkIn.longitude))
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 5)
+                    }
+                }
+                .padding()
+            }
+            .background(Color(red: 0.055, green: 0.075, blue: 0.10))
+            .navigationTitle(trip.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func detailMetric(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value).font(.title3.weight(.bold))
+            Text(label).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct TripMapView: View {
+    let checkIns: [TripCheckIn]
+
+    var body: some View {
+        if checkIns.isEmpty {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16).fill(.white.opacity(0.04))
+                VStack(spacing: 8) {
+                    Image(systemName: "map").font(.largeTitle).foregroundStyle(.secondary)
+                    Text("Your trip map will appear here")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            Map {
+                if checkIns.count > 1 {
+                    MapPolyline(coordinates: checkIns.map(\.coordinate))
+                        .stroke(.cyan, lineWidth: 4)
+                }
+                ForEach(Array(checkIns.enumerated()), id: \.offset) { item in
+                    Marker("Day \(item.offset + 1)", coordinate: item.element.coordinate)
+                        .tint(item.offset == 0 ? .green : .cyan)
+                }
+            }
+            .mapStyle(.standard(elevation: .flat))
+        }
     }
 }
 

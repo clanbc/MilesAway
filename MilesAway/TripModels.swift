@@ -1,0 +1,55 @@
+import Foundation
+import CoreLocation
+
+struct TripCheckIn: Codable, Identifiable {
+    var id: UUID = UUID()
+    let latitude: Double
+    let longitude: Double
+    let timestamp: Date
+    let accuracy: Double
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    init(location: CLLocation) {
+        latitude = location.coordinate.latitude
+        longitude = location.coordinate.longitude
+        timestamp = location.timestamp
+        accuracy = location.horizontalAccuracy
+    }
+}
+
+struct Trip: Codable, Identifiable {
+    var id: UUID = UUID()
+    var name: String
+    var startDate: Date
+    var endDate: Date?
+    var checkIns: [TripCheckIn] = []
+
+    var isActive: Bool { endDate == nil }
+
+    var distanceKilometres: Double {
+        guard checkIns.count > 1 else { return 0 }
+        var metres: CLLocationDistance = 0
+        for index in 1..<checkIns.count {
+            let previous = CLLocation(latitude: checkIns[index - 1].latitude,
+                                       longitude: checkIns[index - 1].longitude)
+            let current = CLLocation(latitude: checkIns[index].latitude,
+                                     longitude: checkIns[index].longitude)
+            metres += current.distance(from: previous)
+        }
+        return metres / 1_000
+    }
+
+    var dayCount: Int {
+        let finish = endDate ?? Date()
+        let startDay = Calendar.current.startOfDay(for: startDate)
+        let finishDay = Calendar.current.startOfDay(for: finish)
+        return max(1, (Calendar.current.dateComponents([.day], from: startDay, to: finishDay).day ?? 0) + 1)
+    }
+
+    var orderedCheckIns: [TripCheckIn] {
+        checkIns.sorted { $0.timestamp < $1.timestamp }
+    }
+}

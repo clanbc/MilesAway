@@ -4,121 +4,95 @@ import Combine
 
 @MainActor
 final class LocationTracker: NSObject, ObservableObject, CLLocationManagerDelegate {
-    @Published private(set) var isTracking = false
-    @Published var authorizationStatus: CLAuthorizationStatus = .notDetermined
-    @Published var points: [JourneyPoint] = []
-    @Published private(set) var totalDistanceKm: Double = 0
-    @Published private(set) var lastRecordedAt: Date?
+    @Published private(set) var isRequestingLocation = false
+    @Published private(set) var authorizationStatus: CLAuthorizationStatus = .notDetermined
     @Published var errorMessage: String?
 
     private let manager = CLLocationManager()
+    private var locationCompletion: ((Result<CLLocation, Error>) -> Void)?
 
     override init() {
-        let savedPoints = JourneyStore.readPoints()
-        let savedDistance = JourneyStore.totalDistanceMeters(savedPoints) / 1_000
-        let savedLastDate = savedPoints.last?.timestamp
-
         super.init()
-
-        authorizationStatus = manager.authorizationStatus
-        points = savedPoints
-        totalDistanceKm = savedDistance
-        lastRecordedAt = savedLastDate
-
         manager.delegate = self
-        manager.activityType = .otherNavigation
-        manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.distanceFilter = 10
-        manager.pausesLocationUpdatesAutomatically = false
-        manager.showsBackgroundLocationIndicator = true
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        manager.distanceFilter = kCLDistanceFilterNone
+        authorizationStatus = manager.authorizationStatus
     }
 
+    func requestOneTimeLocation(completion: @escaping (Result<CLLocation, Error>) -> Void) {
+        errorMessage = nil
+        guard !isRequestingLocation else { return }
 
+        locationCompletion = completion
+        isRequestingLocation = true
 
-    func requestLocationPermission() {
         switch manager.authorizationStatus {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
-        case .authorizedWhenInUse:
-            manager.requestAlwaysAuthorization()
-        case .authorizedAlways:
-            break
+        case .authorizedWhenInUse, .authorizedAlways:
+            manager.requestLocation()
         case .denied, .restricted:
-            errorMessage = "Location access is unavailable. Change Miles Away permissions in iPhone Settings."
+            finish(.failure(LocationRequestError.permissionDenied))
         @unknown default:
-            errorMessage = "The location permission status is unknown."
+            finish(.failure(LocationRequestError.unknownAuthorization))
         }
-    }
-
-    func startTracking() {
-        errorMessage = nil
-        let status = manager.authorizationStatus
-        guard status == .authorizedAlways else {
-            requestLocationPermission()
-            if status == .authorizedWhenInUse {
-                errorMessage = "For background tracking, change Location Access to Always in iPhone Settings."
-            } else if status == .notDetermined {
-                errorMessage = "Allow location access, then tap Start tracking again. Choose Always for background recording."
-            }
-            return
-        }
-
-        manager.allowsBackgroundLocationUpdates = true
-        manager.startUpdatingLocation()
-        isTracking = true
-    }
-
-    func stopTracking() {
-        manager.stopUpdatingLocation()
-        isTracking = false
-    }
-
-    func refreshFromDisk() {
-        points = JourneyStore.readPoints()
-        totalDistanceKm = JourneyStore.totalDistanceMeters(points) / 1_000
-        lastRecordedAt = points.last?.timestamp
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         authorizationStatus = manager.authorizationStatus
-        if manager.authorizationStatus == .authorizedAlways && isTracking {
-            manager.allowsBackgroundLocationUpdates = true
-            manager.startUpdatingLocation()
+        guard isRequestingLocation else { return }
+
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways:
+            manager.requestLocation()
+        case .denied, .restricted:
+            finish(.failure(LocationRequestError.permissionDenied))
+        case .notDetermined:
+            break
+        @unknown default:
+            finish(.failure(LocationRequestError.unknownAuthorization))
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        for location in locations {
-            guard location.horizontalAccuracy >= 0,
-                  location.horizontalAccuracy <= 50,
-                  abs(location.timestamp.timeIntervalSinceNow) < 120 else {
-                continue
-            }
-
-            let point = JourneyPoint(location: location)
-            do {
-                try JourneyStore.append(point)
-                points.append(point)
-                lastRecordedAt = point.timestamp
-            } catch {
-                errorMessage = "Couldn't save a GPS point: \(error.localizedDescription)"
-            }
+        guard let bestLocation = locations
+            .filter({ $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= 150 })
+            .filter({ abs($0.timestamp.timeIntervalSinceNow) < 300 })
+            .max(by: { $0.timestamp < $1.timestamp }) else {
+            finish(.failure(LocationRequestError.unusableLocation))
+            return
         }
-        totalDistanceKm = JourneyStore.totalDistanceMeters(points) / 1_000
+        finish(.success(bestLocation))
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        errorMessage = "Location error: \(error.localizedDescription)"
+        finish(.failure(error))
     }
 
-    var permissionDescription: String {
-        switch authorizationStatus {
-        case .authorizedAlways: return "Always allowed"
-        case .authorizedWhenInUse: return "While Using — background tracking unavailable"
-        case .denied: return "Denied"
-        case .restricted: return "Restricted"
-        case .notDetermined: return "Not yet requested"
-        @unknown default: return "Unknown"
+    private func finish(_ result: Result<CLLocation, Error>) {
+        isRequestingLocation = false
+        let completion = locationCompletion
+        locationCompletion = nil
+        if case .failure(let error) = result {
+            errorMessage = error.localizedDescription
+        }
+        completion?(result)
+    }
+}
+
+enum LocationRequestError: LocalizedError {
+    case permissionDenied
+    case unknownAuthorization
+    case unusableLocation
+
+    var errorDescription: String? {
+        switch self {
+        case .permissionDenied:
+            return "Location permission is off. Allow While Using the App for Miles Away in iPhone Settings."
+        case .unknownAuthorization:
+            return "Miles Away couldn't determine your location permission."
+        case .unusableLocation:
+            return "A sufficiently accurate location wasn't available. Please try again outdoors."
         }
     }
 }
