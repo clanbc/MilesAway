@@ -6,5 +6,7 @@
 	<array>
 		<string>location</string>
 	</array>
+	<key>nsLocationWhenInUseUsageDescription</key>
+	<string>Miles Away uses your location to record your travel distance.</string>
 </dict>
 </plist>
