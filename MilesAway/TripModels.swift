@@ -22,12 +22,19 @@ struct TripCheckIn: Codable, Identifiable {
     }
 }
 
+struct DailyTripNote: Codable, Identifiable {
+    var id: UUID = UUID()
+    let date: Date
+    var text: String
+}
+
 struct Trip: Codable, Identifiable {
     var id: UUID = UUID()
     var name: String
     var startDate: Date
     var endDate: Date?
     var checkIns: [TripCheckIn] = []
+    var dailyNotes: [DailyTripNote] = []
 
     var isActive: Bool { endDate == nil }
 
