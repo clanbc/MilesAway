@@ -11,36 +11,114 @@ struct ContentView: View {
     @State private var showingFinishConfirmation = false
     @State private var selectedTrip: Trip?
     @State private var noticeMessage: String?
+    @State private var tripToDelete: Trip?
+    @State private var showingDeleteConfirmation = false
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    header
+            List {
+                header
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
 
-                    if let activeTrip = trips.activeTrip {
-                        activeTripCard(activeTrip)
-                    } else {
-                        startTripCard
-                    }
-
-                    if !trips.completedTrips.isEmpty {
-                        historySection
-                    }
-
-                    privacyNote
-
-                    if let message = noticeMessage ?? trips.errorMessage ?? locationTracker.errorMessage {
-                        Text(message)
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
-                    }
+                if let activeTrip = trips.activeTrip {
+                    activeTripCard(activeTrip)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                } else {
+                    startTripCard
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 }
-                .padding()
+
+                if !trips.completedTrips.isEmpty {
+                    Section {
+                        ForEach(trips.completedTrips) { trip in
+                            Button {
+                                selectedTrip = trip
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "map.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(.cyan)
+                                        .frame(width: 42, height: 42)
+                                        .background(
+                                            .white.opacity(0.06),
+                                            in: RoundedRectangle(cornerRadius: 12)
+                                        )
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(trip.name)
+                                            .font(.headline)
+                                            .foregroundStyle(.primary)
+
+                                        Text("\(trip.dayCount) days • \(trip.checkIns.count) check-ins")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+
+                                    Spacer()
+
+                                    Text(String(format: "%.0f km", trip.distanceKilometres))
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    Color(red: 0.10, green: 0.12, blue: 0.15),
+                                    in: RoundedRectangle(cornerRadius: 14)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 14))
+                            }
+                            .buttonStyle(.plain)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    tripToDelete = trip
+                                    showingDeleteConfirmation = true
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        }
+                    } header: {
+                        Text("TRIP HISTORY")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .textCase(nil)
+                    }
+                    .listSectionSeparator(.hidden)
+                }
+
+                privacyNote
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+
+                if let message = noticeMessage ?? trips.errorMessage ?? locationTracker.errorMessage {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .background(Color(red: 0.055, green: 0.075, blue: 0.10))
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $selectedTrip) { trip in
@@ -63,6 +141,24 @@ struct ContentView: View {
                 Button("Cancel", role: .cancel) { }
             } message: {
                 Text("This saves the trip and stops its daily reminder.")
+            }
+            .confirmationDialog(
+                "Delete this trip?",
+                isPresented: $showingDeleteConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Delete Trip", role: .destructive) {
+                    if let trip = tripToDelete {
+                        trips.deleteTrip(id: trip.id)
+                        tripToDelete = nil
+                    }
+                }
+
+                Button("Cancel", role: .cancel) {
+                    tripToDelete = nil
+                }
+            } message: {
+                Text("This will permanently delete the trip and all its check-in locations.")
             }
         }
         .preferredColorScheme(.dark)
@@ -180,46 +276,6 @@ struct ContentView: View {
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
-    }
-
-    private var historySection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("TRIP HISTORY")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            ForEach(trips.completedTrips) { trip in
-                Button {
-                    selectedTrip = trip
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "map.fill")
-                            .font(.title2)
-                            .foregroundStyle(.cyan)
-                            .frame(width: 42, height: 42)
-                            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(trip.name)
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                            Text("\(trip.dayCount) days • \(trip.checkIns.count) check-ins")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text(String(format: "%.0f km", trip.distanceKilometres))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(12)
-                    .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
-                }
-                .buttonStyle(.plain)
-            }
-        }
     }
 
     private func metric(value: String, label: String) -> some View {
