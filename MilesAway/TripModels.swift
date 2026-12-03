@@ -7,16 +7,18 @@ struct TripCheckIn: Codable, Identifiable {
     let longitude: Double
     let timestamp: Date
     let accuracy: Double
+    var placeName: String?
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
 
-    init(location: CLLocation) {
+    init(location: CLLocation, placeName: String? = nil) {
         latitude = location.coordinate.latitude
         longitude = location.coordinate.longitude
         timestamp = location.timestamp
         accuracy = location.horizontalAccuracy
+        self.placeName = placeName
     }
 }
 
