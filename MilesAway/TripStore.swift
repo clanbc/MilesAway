@@ -63,6 +63,14 @@ final class TripStore: ObservableObject {
         save()
     }
 
+    func updateDailyNotes(for tripID: UUID, notes: [DailyTripNote]) {
+        guard let index = trips.firstIndex(where: { $0.id == tripID }) else {
+            return
+        }
+        trips[index].dailyNotes = notes
+        save()
+    }
+
     private var fileURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(fileName)
