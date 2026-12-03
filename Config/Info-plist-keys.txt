@@ -1,0 +1,6 @@
+Add these keys to the app target's Info settings:
+
+NSLocationWhenInUseUsageDescription = Miles Away uses your location to record your travel distance.
+NSLocationAlwaysAndWhenInUseUsageDescription = Miles Away records your journey while the app is in the background, when you enable tracking.
+
+Also enable Signing & Capabilities → Background Modes → Location updates.
