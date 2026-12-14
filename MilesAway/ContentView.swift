@@ -1,6 +1,7 @@
 import SwiftUI
 import MapKit
 import CoreLocation
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var trips = TripStore()
@@ -14,6 +15,7 @@ struct ContentView: View {
     @State private var tripToDelete: Trip?
     @State private var showingDeleteConfirmation = false
     @State private var noteDraft: NoteDraft?
+    @State private var showingMenu = false
 
     var body: some View {
         NavigationStack {
@@ -128,6 +130,10 @@ struct ContentView: View {
                 }
                 .preferredColorScheme(.dark)
             }
+            .sheet(isPresented: $showingMenu) {
+                MenuView(trips: trips)
+                    .preferredColorScheme(.dark)
+            }
             .sheet(item: $noteDraft) { draft in
                 CheckInNoteView(draft: draft) { text in
                     trips.setNote(text, for: draft.tripID, on: draft.date)
@@ -188,9 +194,23 @@ struct ContentView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Label("MILES AWAY", systemImage: "location.north.circle.fill")
-                    .font(.headline.weight(.bold))
-                    .tracking(1.2)
+                Button {
+                    showingMenu = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Label("MILES AWAY", systemImage: "location.north.circle.fill")
+                            .font(.headline.weight(.bold))
+                            .tracking(1.2)
+                        // Shows that the title can be tapped.
+                        Image(systemName: "chevron.down")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Miles Away menu")
                 Text("YOUR TRAVEL JOURNAL")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -380,6 +400,7 @@ struct ContentView: View {
         noticeMessage = nil
         // Close an open trip summary so the note sheet can appear.
         selectedTrip = nil
+        showingMenu = false
         locationTracker.requestOneTimeLocation { result in
             switch result {
             case .success(let location):
@@ -421,6 +442,135 @@ struct ContentView: View {
 private extension Trip {
     func note(on date: Date) -> String {
         dailyNotes.first { Calendar.current.isDate($0.date, inSameDayAs: date) }?.text ?? ""
+    }
+}
+
+private struct MenuView: View {
+    @ObservedObject var trips: TripStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                BackupCard(trips: trips)
+                    .padding()
+            }
+            .background(Color(red: 0.055, green: 0.075, blue: 0.10))
+            .navigationTitle("Menu")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct BackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    let data: Data
+
+    init(data: Data) { self.data = data }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+private struct BackupCard: View {
+    @ObservedObject var trips: TripStore
+    @AppStorage("milesAwayLastBackup") private var lastBackup = 0.0
+    @State private var document: BackupDocument?
+    @State private var isExporting = false
+    @State private var isImporting = false
+    @State private var message: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Backup").font(.headline)
+
+            Text(lastBackup == 0
+                 ? "Not backed up yet. Save a copy to iCloud Drive so you can get your trips back if you lose your iPhone."
+                 : "Last backup: \(Date(timeIntervalSince1970: lastBackup).formatted(date: .abbreviated, time: .shortened))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack {
+                Button("Back up trips") {
+                    do {
+                        document = BackupDocument(data: try trips.backupData())
+                        isExporting = true
+                    } catch {
+                        message = error.localizedDescription
+                    }
+                }
+                .fileExporter(isPresented: $isExporting, document: document,
+                              contentType: .json, defaultFilename: defaultName) { result in
+                    switch result {
+                    case .success:
+                        lastBackup = Date().timeIntervalSince1970
+                        message = "Backup saved."
+                    case .failure(let error):
+                        message = "Backup failed: \(error.localizedDescription)"
+                    }
+                }
+
+                Button("Restore") { isImporting = true }
+                    .fileImporter(isPresented: $isImporting, allowedContentTypes: [.json]) { result in
+                        restore(result)
+                    }
+            }
+            .buttonStyle(.bordered)
+
+            if let url = trips.recoveredFileURL {
+                ShareLink("Share unreadable trip file", item: url)
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+            }
+
+            if let message {
+                Text(message).font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private var defaultName: String {
+        "Miles Away backup \(Date().formatted(.iso8601.year().month().day()))"
+    }
+
+    @MainActor
+    private func restore(_ result: Result<URL, Error>) {
+        do {
+            let url = try result.get()
+            // Needed to read files chosen from outside the app.
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+            try trips.restore(from: Data(contentsOf: url))
+            message = "Backup restored."
+
+            if trips.activeTrip != nil {
+                Task {
+                    do {
+                        try await NotificationManager.scheduleDailyReminder()
+                    } catch {
+                        message = "Backup restored. \(error.localizedDescription)"
+                    }
+                }
+            }
+        } catch is DecodingError {
+            message = "That file isn't a Miles Away backup."
+        } catch {
+            message = "Restore failed: \(error.localizedDescription)"
+        }
     }
 }
 
