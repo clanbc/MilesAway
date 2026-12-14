@@ -63,6 +63,33 @@ final class TripStore: ObservableObject {
         save()
     }
 
+<<<<<<< Updated upstream
+=======
+    func updateDailyNotes(for tripID: UUID, notes: [DailyTripNote]) {
+        guard let index = trips.firstIndex(where: { $0.id == tripID }) else {
+            return
+        }
+        trips[index].dailyNotes = notes
+        save()
+    }
+
+    /// Adds, replaces or (if empty) removes the note for one day of a trip.
+    func setNote(_ text: String, for tripID: UUID, on date: Date) {
+        guard let index = trips.firstIndex(where: { $0.id == tripID }) else {
+            return
+        }
+        let calendar = Calendar.current
+        var notes = trips[index].dailyNotes
+        notes.removeAll { calendar.isDate($0.date, inSameDayAs: date) }
+
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            notes.append(DailyTripNote(date: calendar.startOfDay(for: date), text: text))
+        }
+
+        updateDailyNotes(for: tripID, notes: notes.sorted { $0.date < $1.date })
+    }
+
+>>>>>>> Stashed changes
     private var fileURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(fileName)
