@@ -8,6 +8,9 @@ final class TripStore: ObservableObject {
 
     private let fileName = "miles-away-trips.json"
 
+    private var savingBlocked = false
+    private let blockedMessage = "Couldn't open your saved trips, so changes won't be saved. Close Miles Away and open it again."
+
     init() {
         load()
     }
@@ -92,30 +95,118 @@ final class TripStore: ObservableObject {
             .appendingPathComponent(fileName)
     }
 
+    /// The most recent copy of a saved file that couldn't be understood, if any.
+    var recoveredFileURL: URL? {
+        let folder = fileURL.deletingLastPathComponent()
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.lastPathComponent.hasPrefix("damaged-trips-") }
+            .max { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
     private func load() {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+
+        let data: Data
         do {
-            let data = try Data(contentsOf: fileURL)
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            trips = try decoder.decode([Trip].self, from: data)
+            data = try Data(contentsOf: fileURL)
         } catch {
-            if FileManager.default.fileExists(atPath: fileURL.path) {
-                errorMessage = "Couldn't read saved trips: \(error.localizedDescription)"
+            // The file may be fine, so leave it alone and don't save over it.
+            savingBlocked = true
+            errorMessage = blockedMessage
+            return
+        }
+
+        do {
+            trips = try Self.decode(data)
+        } catch {
+            // Keep a copy before anything can overwrite the original.
+            let copy = fileURL.deletingLastPathComponent()
+                .appendingPathComponent("damaged-trips-\(Int(Date().timeIntervalSince1970)).json")
+            do {
+                try FileManager.default.copyItem(at: fileURL, to: copy)
+                errorMessage = "Couldn't read your saved trips. A copy of the file has been kept. Restore a backup to get your trips back."
+            } catch {
+                savingBlocked = true
+                errorMessage = blockedMessage
             }
-            trips = []
         }
     }
 
+    private static func decode(_ data: Data) throws -> [Trip] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode([Trip].self, from: data)
+    }
+
+    private func encodedTrips() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(trips)
+    }
+
+    func backupData() throws -> Data {
+        guard !savingBlocked else { throw BackupError.savedTripsUnreadable }
+        return try encodedTrips()
+    }
+
+    /// Adds whatever is in the backup but missing here. Nothing current is replaced.
+    func restore(from data: Data) throws {
+        guard !savingBlocked else { throw BackupError.savedTripsUnreadable }
+        let calendar = Calendar.current
+
+        for var saved in try Self.decode(data) {
+            if let index = trips.firstIndex(where: { $0.id == saved.id }) {
+                for checkIn in saved.checkIns where !trips[index].checkIns.contains(where: {
+                    calendar.isDate($0.timestamp, inSameDayAs: checkIn.timestamp)
+                }) {
+                    trips[index].checkIns.append(checkIn)
+                }
+                for note in saved.dailyNotes where !trips[index].dailyNotes.contains(where: {
+                    calendar.isDate($0.date, inSameDayAs: note.date)
+                }) {
+                    trips[index].dailyNotes.append(note)
+                }
+                trips[index].checkIns.sort { $0.timestamp < $1.timestamp }
+                trips[index].dailyNotes.sort { $0.date < $1.date }
+            } else {
+                // Only one trip can be active at a time.
+                if saved.isActive && activeTrip != nil {
+                    saved.endDate = saved.orderedCheckIns.last?.timestamp ?? saved.startDate
+                }
+                trips.append(saved)
+            }
+        }
+
+        save()
+        if errorMessage != nil { throw BackupError.couldNotSave }
+    }
+
     private func save() {
+        guard !savingBlocked else {
+            errorMessage = blockedMessage
+            return
+        }
         do {
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(trips)
+            let data = try encodedTrips()
             try data.write(to: fileURL, options: .atomic)
             errorMessage = nil
         } catch {
             errorMessage = "Couldn't save your trips: \(error.localizedDescription)"
+        }
+    }
+}
+
+enum BackupError: LocalizedError {
+    case savedTripsUnreadable
+    case couldNotSave
+
+    var errorDescription: String? {
+        switch self {
+        case .savedTripsUnreadable:
+            return "Your saved trips can't be opened right now. Close Miles Away and try again."
+        case .couldNotSave:
+            return "The restored trips couldn't be saved to this iPhone."
         }
     }
 }
