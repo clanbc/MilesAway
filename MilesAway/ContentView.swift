@@ -123,8 +123,10 @@ struct ContentView: View {
             .background(Color(red: 0.055, green: 0.075, blue: 0.10))
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $selectedTrip) { trip in
-                TripDetailView(trip: trip)
-                    .preferredColorScheme(.dark)
+                TripDetailView(trip: trip) { notes in
+                    trips.updateDailyNotes(for: trip.id, notes: notes)
+                }
+                .preferredColorScheme(.dark)
             }
             .sheet(item: $noteDraft) { draft in
                 CheckInNoteView(draft: draft) { text in
@@ -269,6 +271,8 @@ struct ContentView: View {
                 .buttonStyle(.bordered)
             }
 
+            ExportPDFButton(trip: trip)
+
             Button {
                 showingFinishConfirmation = true
             } label: {
@@ -381,13 +385,16 @@ struct ContentView: View {
             case .success(let location):
                 let geocoder = CLGeocoder()
                 geocoder.reverseGeocodeLocation(location) { placemarks, error in
-                    let placeName = placemarks?.first.flatMap {
+                    let placemark = placemarks?.first
+                    let placeName = placemark.flatMap {
                         Self.fullPlaceName(from: $0)
                     }
 
                     DispatchQueue.main.async {
                         trips.addCheckIn(
-                            TripCheckIn(location: location, placeName: placeName)
+                            TripCheckIn(location: location, placeName: placeName,
+                                        country: placemark?.country,
+                                        county: placemark?.subAdministrativeArea)
                         )
 
                         if trips.errorMessage == nil {
@@ -490,6 +497,8 @@ private struct CheckInNoteView: View {
 
 private struct TripDetailView: View {
     let trip: Trip
+    let onNotesChanged: ([DailyTripNote]) -> Void
+    @State private var dailyNotes: [DailyTripNote] = []
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -509,6 +518,37 @@ private struct TripDetailView: View {
                     }
                     .padding(16)
                     .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+
+                    ExportPDFButton(trip: tripWithLatestNotes)
+
+                    Text("DAILY NOTES")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    ForEach(tripDays, id: \.self) { date in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(date.formatted(date: .complete, time: .omitted))
+                                .font(.subheadline.weight(.semibold))
+
+                            ZStack(alignment: .topLeading) {
+                                if noteBinding(for: date).wrappedValue.isEmpty {
+                                    Text("What did you get up to today?")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.tertiary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 8)
+                                }
+
+                                TextEditor(text: noteBinding(for: date))
+                                    .font(.subheadline)
+                                    .scrollContentBackground(.hidden)
+                                    .frame(minHeight: 90)
+                            }
+                            .padding(8)
+                            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .padding(.bottom, 6)
+                    }
 
                     Text("LOCATIONS")
                         .font(.caption.weight(.semibold))
@@ -534,6 +574,9 @@ private struct TripDetailView: View {
                 .padding()
             }
             .background(Color(red: 0.055, green: 0.075, blue: 0.10))
+            .onAppear {
+                dailyNotes = trip.dailyNotes ?? []
+            }
             .navigationTitle(trip.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -542,6 +585,55 @@ private struct TripDetailView: View {
                 }
             }
         }
+    }
+
+    // `trip` was copied when this screen opened, so add any notes typed since.
+    private var tripWithLatestNotes: Trip {
+        var copy = trip
+        copy.dailyNotes = dailyNotes
+        return copy
+    }
+
+    private var tripDays: [Date] {
+        let calendar = Calendar.current
+        let firstDay = calendar.startOfDay(for: trip.startDate)
+        let lastDay = calendar.startOfDay(for: trip.endDate ?? Date())
+        let dayDifference = calendar.dateComponents([.day], from: firstDay, to: lastDay).day ?? 0
+
+        return (0...max(0, dayDifference)).compactMap {
+            calendar.date(byAdding: .day, value: $0, to: firstDay)
+        }
+    }
+
+    private func noteBinding(for date: Date) -> Binding<String> {
+        Binding(
+            get: {
+                dailyNotes.first {
+                    Calendar.current.isDate($0.date, inSameDayAs: date)
+                }?.text ?? ""
+            },
+            set: { newText in
+                if let index = dailyNotes.firstIndex(where: {
+                    Calendar.current.isDate($0.date, inSameDayAs: date)
+                }) {
+                    if newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        dailyNotes.remove(at: index)
+                    } else {
+                        dailyNotes[index].text = newText
+                    }
+                } else if !newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    dailyNotes.append(
+                        DailyTripNote(
+                            date: Calendar.current.startOfDay(for: date),
+                            text: newText
+                        )
+                    )
+                }
+
+                dailyNotes.sort { $0.date < $1.date }
+                onNotesChanged(dailyNotes)
+            }
+        )
     }
 
     private func detailMetric(_ value: String, _ label: String) -> some View {
