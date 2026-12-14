@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var noticeMessage: String?
     @State private var tripToDelete: Trip?
     @State private var showingDeleteConfirmation = false
+    @State private var noteDraft: NoteDraft?
 
     var body: some View {
         NavigationStack {
@@ -124,6 +125,12 @@ struct ContentView: View {
             .sheet(item: $selectedTrip) { trip in
                 TripDetailView(trip: trip)
                     .preferredColorScheme(.dark)
+            }
+            .sheet(item: $noteDraft) { draft in
+                CheckInNoteView(draft: draft) { text in
+                    trips.setNote(text, for: draft.tripID, on: draft.date)
+                }
+                .preferredColorScheme(.dark)
             }
             .alert("Start a new trip", isPresented: $showingStartTrip) {
                 TextField("Trip name", text: $tripName)
@@ -247,6 +254,21 @@ struct ContentView: View {
             .buttonStyle(.borderedProminent)
             .disabled(locationTracker.isRequestingLocation)
 
+            // Lets you add a note after skipping, or edit one you've saved.
+            if let todaysCheckIn = trip.orderedCheckIns.last(where: {
+                Calendar.current.isDateInToday($0.timestamp)
+            }) {
+                Button {
+                    noteDraft = makeNoteDraft(for: trip, on: todaysCheckIn.timestamp,
+                                              placeName: todaysCheckIn.placeName)
+                } label: {
+                    Label(trip.note(on: todaysCheckIn.timestamp).isEmpty ? "Add today's note" : "Edit today's note",
+                          systemImage: "square.and.pencil")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
+
             Button {
                 showingFinishConfirmation = true
             } label: {
@@ -342,12 +364,18 @@ struct ContentView: View {
         }
     }
 
+    private func makeNoteDraft(for trip: Trip, on date: Date, placeName: String?) -> NoteDraft {
+        NoteDraft(tripID: trip.id, date: date, placeName: placeName, text: trip.note(on: date))
+    }
+
     private func recordCheckIn() {
         guard trips.activeTrip != nil else {
             noticeMessage = "Start a trip before recording a location."
             return
         }
         noticeMessage = nil
+        // Close an open trip summary so the note sheet can appear.
+        selectedTrip = nil
         locationTracker.requestOneTimeLocation { result in
             switch result {
             case .success(let location):
@@ -368,6 +396,11 @@ struct ContentView: View {
                             } else {
                                 noticeMessage = "Location saved. A place name couldn't be found."
                             }
+
+                            if let trip = trips.activeTrip {
+                                noteDraft = makeNoteDraft(for: trip, on: location.timestamp,
+                                                          placeName: placeName)
+                            }
                         }
                     }
                 }
@@ -375,6 +408,83 @@ struct ContentView: View {
                 noticeMessage = error.localizedDescription
             }
         }
+    }
+}
+
+private extension Trip {
+    func note(on date: Date) -> String {
+        dailyNotes.first { Calendar.current.isDate($0.date, inSameDayAs: date) }?.text ?? ""
+    }
+}
+
+private struct NoteDraft: Identifiable {
+    let id = UUID()
+    let tripID: UUID
+    let date: Date
+    let placeName: String?
+    let text: String
+}
+
+private struct CheckInNoteView: View {
+    let draft: NoteDraft
+    let onSave: (String) -> Void
+    @State private var text: String
+    @FocusState private var isFocused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    init(draft: NoteDraft, onSave: @escaping (String) -> Void) {
+        self.draft = draft
+        self.onSave = onSave
+        _text = State(initialValue: draft.text)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(draft.date.formatted(date: .complete, time: .omitted))
+                    .font(.headline)
+
+                if let placeName = draft.placeName {
+                    Label(placeName, systemImage: "mappin.and.ellipse")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                ZStack(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text("What did you get up to today?")
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 8)
+                    }
+
+                    TextEditor(text: $text)
+                        .scrollContentBackground(.hidden)
+                        .focused($isFocused)
+                }
+                .padding(8)
+                .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+            }
+            .padding()
+            .background(Color(red: 0.055, green: 0.075, blue: 0.10))
+            .navigationTitle("Today's note")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(draft.text.isEmpty ? "Skip" : "Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        onSave(text)
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear { isFocused = true }
+        }
+        .presentationDetents([.medium, .large])
+        // Stops an accidental swipe from throwing away what you've typed.
+        .interactiveDismissDisabled(text != draft.text)
     }
 }
 
