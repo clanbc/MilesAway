@@ -63,8 +63,6 @@ final class TripStore: ObservableObject {
         save()
     }
 
-<<<<<<< Updated upstream
-=======
     func updateDailyNotes(for tripID: UUID, notes: [DailyTripNote]) {
         guard let index = trips.firstIndex(where: { $0.id == tripID }) else {
             return
@@ -89,7 +87,6 @@ final class TripStore: ObservableObject {
         updateDailyNotes(for: tripID, notes: notes.sorted { $0.date < $1.date })
     }
 
->>>>>>> Stashed changes
     private var fileURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(fileName)
